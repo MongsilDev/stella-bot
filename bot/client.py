@@ -211,13 +211,17 @@ class StellaBot(discord.Client):
             channel = self.get_channel(self.channel_id) or await self.fetch_channel(
                 self.channel_id
             )
-            message = await channel.fetch_message(payload.message_id)
+            try:
+                message = await channel.fetch_message(payload.message_id)
+            except discord.NotFound:
+                return
             if message.content == row.orig_text:
                 return
             result = await self._render(message, "\n".join(self._recent) or None)
             if result is None:
                 await self._delete_parts(row.chunk_ids())
                 await self.mapping.delete(row.orig_id)
+                await self._clear_warning(message)
                 return
             translated, direction = result
             parts = split_text(translated)
@@ -235,13 +239,7 @@ class StellaBot(discord.Client):
             row.orig_text = message.content
             row.trans_text = translated
             await self.mapping.add(row)
-            if any(str(r.emoji) == "⚠️" and r.me for r in message.reactions):
-                try:
-                    await message.remove_reaction("⚠️", self.user)
-                except discord.HTTPException:
-                    pass
-        except discord.NotFound:
-            pass
+            await self._clear_warning(message)
         except (QuotaExceeded, TranslationError, discord.HTTPException) as e:
             self._report_failure(e, "수정", payload.message_id)
             if message is not None:
@@ -249,6 +247,13 @@ class StellaBot(discord.Client):
                     await message.add_reaction("⚠️")
                 except discord.HTTPException:
                     pass
+
+    async def _clear_warning(self, message: discord.Message):
+        if any(str(r.emoji) == "⚠️" and r.me for r in message.reactions):
+            try:
+                await message.remove_reaction("⚠️", self.user)
+            except discord.HTTPException:
+                pass
 
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent):
         if payload.channel_id != self.channel_id:
