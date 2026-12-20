@@ -150,3 +150,14 @@ async def test_delete_removes_every_chunk(bot):
     await bot.on_raw_message_delete(SimpleNamespace(channel_id=7, message_id=23))
     assert bot._webhook.deleted == [35, 36, 37]
     assert await bot.mapping.lookup(23) is None
+
+
+async def test_failed_edit_translation_adds_warning_reaction(bot):
+    await bot.mapping.add(MapRow(orig_id=24, trans_id=38, channel_id=7, author_id=42,
+                                 direction="KO>JA", orig_text="안녕", trans_ids=[38]))
+    msg = _Message(24, "반가워")
+    bot.get_channel = lambda cid: _channel_with(msg)
+    bot.translator = _Translator(QuotaExceeded("quota"))
+    await bot.on_raw_message_edit(_edit_payload(24, "반가워"))
+    assert msg.reactions == ["⚠️"]
+    assert (await bot.mapping.lookup(24)).orig_text == "안녕"

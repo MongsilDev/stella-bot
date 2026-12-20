@@ -206,6 +206,7 @@ class StellaBot(discord.Client):
         # 임베드 미리보기가 추가될 때도 수정 이벤트 발생
         if payload.data.get("content") == row.orig_text:
             return
+        message = None
         try:
             channel = self.get_channel(self.channel_id) or await self.fetch_channel(
                 self.channel_id
@@ -234,10 +235,20 @@ class StellaBot(discord.Client):
             row.orig_text = message.content
             row.trans_text = translated
             await self.mapping.add(row)
+            if any(str(r.emoji) == "⚠️" and r.me for r in message.reactions):
+                try:
+                    await message.remove_reaction("⚠️", self.user)
+                except discord.HTTPException:
+                    pass
         except discord.NotFound:
             pass
-        except (QuotaExceeded, TranslationError) as e:
+        except (QuotaExceeded, TranslationError, discord.HTTPException) as e:
             self._report_failure(e, "수정", payload.message_id)
+            if message is not None:
+                try:
+                    await message.add_reaction("⚠️")
+                except discord.HTTPException:
+                    pass
 
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent):
         if payload.channel_id != self.channel_id:
