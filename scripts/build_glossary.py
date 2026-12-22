@@ -2,7 +2,7 @@
 
 사용법: python scripts/build_glossary.py
 필요 env: DEEPL_API_KEY, ER_API_KEY (.env에서 로드)
-결과: DeepL 계정에 v3 용어집 stella 생성(ko>ja, ja>ko 사전 2개, 기존 것 교체),
+결과: DeepL 계정의 v3 용어집 stella에 ko>ja, ja>ko 사전 2개를 교체하거나 새로 생성,
       config/glossary_ids.json에 id 기록
 
 Free 플랜은 용어집을 1개만 허용하므로 v3의 다중 사전으로 양방향을 담는다.
@@ -39,7 +39,9 @@ def fetch_l10n(lang: str, api_key: str) -> dict[str, str]:
         timeout=30,
     )
     meta.raise_for_status()
-    text = httpx.get(meta.json()["data"]["l10Path"], timeout=60).text
+    body = httpx.get(meta.json()["data"]["l10Path"], timeout=60)
+    body.raise_for_status()
+    text = body.text
     entries = {}
     for line in text.splitlines():
         if "┃" in line:
@@ -92,29 +94,25 @@ def replace_glossary(
     client: httpx.Client, headers: dict, base: str,
     ko_ja: dict[str, str], ja_ko: dict[str, str],
 ) -> str:
-    existing = client.get(f"{base}/v3/glossaries", headers=headers).json()["glossaries"]
-    for g in existing:
-        if g["name"] == "stella":
-            client.delete(
-                f"{base}/v3/glossaries/{g['glossary_id']}",
-                headers=headers,
-            )
-    resp = client.post(
-        f"{base}/v3/glossaries",
-        headers=headers,
-        json={
-            "name": "stella",
-            "dictionaries": [
-                dictionary("ko", "ja", ko_ja),
-                dictionary("ja", "ko", ja_ko),
-            ],
-        },
-    )
-    resp.raise_for_status()
-    created = resp.json()
-    for d in created["dictionaries"]:
-        print(f"{d['source_lang']}>{d['target_lang']}: {d['entry_count']}개 항목")
-    return created["glossary_id"]
+    found = client.get(f"{base}/v3/glossaries", headers=headers)
+    found.raise_for_status()
+    dictionaries = [dictionary("ko", "ja", ko_ja), dictionary("ja", "ko", ja_ko)]
+    gid = next((g["glossary_id"] for g in found.json()["glossaries"] if g["name"] == "stella"), None)
+    if gid:
+        # 지우고 새로 만들면 그 사이 봇 번역이 404로 실패. 사전 내용만 교체
+        for d in dictionaries:
+            resp = client.put(f"{base}/v3/glossaries/{gid}/dictionaries", headers=headers, json=d)
+            resp.raise_for_status()
+    else:
+        resp = client.post(
+            f"{base}/v3/glossaries",
+            headers=headers,
+            json={"name": "stella", "dictionaries": dictionaries},
+        )
+        resp.raise_for_status()
+        gid = resp.json()["glossary_id"]
+    print(f"ko>ja {len(ko_ja)}개, ja>ko {len(ja_ko)}개 항목")
+    return gid
 
 
 def main():
@@ -129,6 +127,8 @@ def main():
     print(f"l10n 로드: 한국어 {len(ko)}개, 일본어 {len(ja)}개 키")
 
     ko_ja = collect_pairs(ko, ja)
+    if not ko_ja:
+        sys.exit("l10n에서 용어를 찾지 못해 용어집을 바꾸지 않았습니다")
     ja_ko = {d: s for s, d in ko_ja.items() if not d.isascii()}
 
     # 팀 용어가 l10n보다 우선한다

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -202,3 +204,20 @@ async def test_bad_request_raises_translation_error_without_retry():
     with pytest.raises(TranslationError):
         await client.translate("안녕", "KO", "JA")
     assert len(calls) == 1
+
+
+async def test_missing_glossary_falls_back_without_it(caplog):
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        if "glossary_id" in bodies[-1]:
+            return httpx.Response(404, json={"message": "Glossary gid not found"})
+        return httpx.Response(200, json={"translations": [{"text": "ok"}]})
+
+    client = make_client(handler)
+    client._glossary_id = "gid"
+    assert await client.translate("하나", "KO", "JA") == "ok"
+    assert await client.translate("둘", "KO", "JA") == "ok"
+    assert ["glossary_id" in b for b in bodies] == [True, False, False]
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
