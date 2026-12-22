@@ -33,11 +33,11 @@ class MapRow:
     author_name: str = ""
     orig_text: str = ""
     trans_text: str = ""
-    # 2000자를 넘어 나눠 보낸 번역문의 전체 메시지 ID. trans_id는 첫 조각
+    # 2000자를 넘어 나눠 보낸 번역문의 전체 메시지 ID. trans_id는 첫 조각, 번역문만 지웠으면 0
     trans_ids: list[int] = field(default_factory=list)
 
     def chunk_ids(self) -> list[int]:
-        return self.trans_ids or [self.trans_id]
+        return self.trans_ids or ([self.trans_id] if self.trans_id else [])
 
 
 class MessageMap:

@@ -300,7 +300,7 @@ async def test_edit_retries_failed_message_and_clears_warning(bot):
 @pytest.mark.parametrize("before, minutes, sent", [
     ("gg", 1, 1),
     ("gg", 120, 0),
-    ("번역을 지운 글", 1, 0),
+    (None, 1, 1),
 ])
 async def test_edit_without_row(bot, before, minutes, sent):
     msg = _Message(_recent_id(minutes), "안녕하세요")
@@ -356,23 +356,68 @@ async def test_deleting_one_part_keeps_the_rest(bot):
     await bot.on_raw_message_delete(SimpleNamespace(channel_id=7, message_id=73))
     row = await bot.mapping.lookup(72)
     assert row.trans_id == 74 and row.trans_ids == [74]
-    await bot.on_raw_message_delete(SimpleNamespace(channel_id=7, message_id=74))
-    assert await bot.mapping.lookup(72) is None
+
+
+async def test_dismissed_translation_is_not_revived(bot):
+    msg = _Message(_recent_id(), "안녕하세요")
+    await bot.on_message(msg)
+    await bot.on_raw_message_delete(SimpleNamespace(channel_id=7, message_id=1001))
+    bot.get_channel = lambda cid: _channel_with(msg)
+    await bot.on_raw_message_edit(_edit_payload(msg.id, "반가워", before="안녕하세요"))
+    await bot._handle_new(msg, refetch=True)
+    assert msg.marks() == []
+    assert len(bot._webhook.sent) == 1 and bot._webhook.edited == []
+    await bot.on_raw_message_delete(SimpleNamespace(channel_id=7, message_id=msg.id))
+    assert bot._webhook.deleted == [] and await bot.mapping.lookup(msg.id) is None
+
+
+async def test_revert_after_partial_edit_is_translated_again(bot):
+    await bot.mapping.add(MapRow(orig_id=90, trans_id=91, channel_id=7, author_id=42,
+                                 direction="KO>JA", orig_text="안녕"))
+    msg = _Message(90, "반가워")
+    bot.get_channel = lambda cid: _channel_with(msg)
+    bot.hooks[0].fail_edit = _http_error(discord.HTTPException, 500)
+    await bot.on_raw_message_edit(_edit_payload(90, "반가워", before="안녕"))
+    assert msg.marks() == ["⚠️"]
+    msg.content, bot._webhook.fail_edit = "안녕", None
+    await bot.on_raw_message_edit(_edit_payload(90, "안녕", before="반가워"))
+    assert bot._webhook.edited == [(91, "T:안녕")] and msg.marks() == []
+
+
+async def test_other_webhook_edit_is_applied_when_bots_allowed(bot):
+    bot.allow_bots = True
+    msg = _Message(92, "안녕하세요")
+    msg.webhook_id = 500
+    await bot.on_message(msg)
+    msg.content = "반갑습니다"
+    bot.get_channel = lambda cid: _channel_with(msg)
+    payload = _edit_payload(92, msg.content, before="안녕하세요")
+    payload.data["webhook_id"] = "500"
+    await bot.on_raw_message_edit(payload)
+    assert bot._webhook.edited == [(1001, "T:반갑습니다")]
 
 
 async def test_catch_up_translates_only_missed_messages(bot):
-    done, failed, missed = (_Message(i, "안녕하세요") for i in (75, 76, 77))
+    done, failed, missed, gone = (_Message(i, "안녕하세요") for i in (75, 76, 77, 79))
+    edited = _Message(77, "수정한 글")
+
+    async def fetch_message(mid):
+        if mid == 77:
+            return edited
+        raise _http_error(discord.NotFound, 404)
+
+    missed.channel.fetch_message = gone.channel.fetch_message = fetch_message
     await bot.mapping.add(MapRow(orig_id=75, trans_id=78, channel_id=7, author_id=42,
                                  direction="KO>JA"))
     await failed.add_reaction("⚠️")
 
     async def history(**kw):
-        for m in (done, failed, missed):
+        for m in (done, failed, missed, gone):
             yield m
 
     bot.get_channel = lambda cid: SimpleNamespace(history=history)
     await bot._catch_up()
-    assert len(bot._webhook.sent) == 1
+    assert bot._webhook.sent == ["T:수정한 글"] and gone.marks() == []
     assert await bot.mapping.lookup(77) and await bot.mapping.lookup(76) is None
 
 

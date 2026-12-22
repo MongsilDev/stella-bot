@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -221,3 +222,24 @@ async def test_missing_glossary_falls_back_without_it(caplog):
     assert await client.translate("둘", "KO", "JA") == "ok"
     assert ["glossary_id" in b for b in bodies] == [True, False, False]
     assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+
+
+async def test_missing_glossary_with_concurrent_requests():
+    both = asyncio.Event()
+    count = 0
+
+    async def handler(request):
+        nonlocal count
+        if "glossary_id" not in json.loads(request.content):
+            return httpx.Response(200, json={"translations": [{"text": "ok"}]})
+        count += 1
+        if count == 2:
+            both.set()
+        await both.wait()
+        return httpx.Response(404, json={"message": "Glossary gid not found"})
+
+    client = make_client(handler)
+    client._glossary_id = "gid"
+    results = await asyncio.gather(
+        client.translate("하나", "KO", "JA"), client.translate("둘", "KO", "JA"))
+    assert results == ["ok", "ok"]

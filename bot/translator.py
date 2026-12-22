@@ -75,8 +75,9 @@ class DeepLClient:
                 last_error = TranslationError(f"HTTP {resp.status_code}")
                 log.debug("DeepL 재시도 %d/%d: HTTP %d", attempt + 1, self.MAX_ATTEMPTS, resp.status_code)
                 continue
-            if resp.status_code == 404 and self._glossary_id and "lossary" in resp.text:
-                log.error("DeepL 용어집 %s이 없어 용어집 없이 번역", self._glossary_id)
+            if resp.status_code == 404 and "glossary_id" in body and "lossary" in resp.text:
+                if self._glossary_id:
+                    log.error("DeepL 용어집 %s이 없어 용어집 없이 번역", self._glossary_id)
                 self._glossary_id = None
                 return await self.translate(text, source, target, context)
             if resp.status_code >= 400:

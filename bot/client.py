@@ -72,7 +72,7 @@ class StellaBot(discord.Client):
         after = discord.utils.utcnow() - CATCH_UP
         async for message in channel.history(after=after, limit=None, oldest_first=True):
             if not self._should_skip(message) and not self._warned(message):
-                await self._handle_new(message)
+                await self._handle_new(message, refetch=True)
 
     def _lock(self, message_id: int) -> asyncio.Lock:
         """같은 원문의 게시, 수정, 삭제가 겹치지 않게 하는 잠금."""
@@ -225,19 +225,25 @@ class StellaBot(discord.Client):
         if not self._should_skip(message):
             await self._handle_new(message)
 
-    async def _handle_new(self, message: discord.Message):
-        context = "\n".join(self._recent) or None
-        try:
-            async with self._lock(message.id):
+    async def _handle_new(self, message: discord.Message, refetch: bool = False):
+        async with self._lock(message.id):
+            try:
                 if await self.mapping.lookup(message.id):
                     return
+                if refetch:
+                    # 앞의 글을 번역하는 동안 수정되거나 지워졌을 수 있음
+                    try:
+                        message = await message.channel.fetch_message(message.id)
+                    except discord.NotFound:
+                        return
+                context = "\n".join(self._recent) or None
                 self._recent.append(
                     strip_discord_tokens(f"{message.author.display_name}: {message.content}")
                 )
                 await self._post(message, context)
-        except Exception as e:
-            self._report_failure(e, "메시지", message.id)
-            await self._warn(message)
+            except Exception as e:
+                self._report_failure(e, "메시지", message.id)
+                await self._warn(message)
 
     async def _post(self, message: discord.Message, context: str | None):
         started = time.monotonic()
@@ -267,20 +273,25 @@ class StellaBot(discord.Client):
             raise
 
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent):
-        if payload.channel_id != self.channel_id or payload.data.get("webhook_id"):
+        if payload.channel_id != self.channel_id:
+            return
+        if payload.data.get("webhook_id") and not self.allow_bots:
             return
         content = payload.data.get("content")
         cached = payload.cached_message
         # 임베드 미리보기가 추가될 때도 수정 이벤트 발생
         if cached and cached.content == content:
             return
-        message = None
-        try:
-            async with self._lock(payload.message_id):
+        async with self._lock(payload.message_id):
+            message = None
+            try:
                 row = await self.mapping.lookup(payload.message_id)
-                if row and (row.orig_id != payload.message_id or not cached and content == row.orig_text):
+                if row is None:
+                    if self._too_old(payload.message_id):
+                        return
+                elif row.orig_id != payload.message_id or not row.chunk_ids():
                     return
-                if row is None and self._too_old(payload.message_id):
+                elif not cached and content == row.orig_text:
                     return
                 try:
                     message = await (await self._get_channel()).fetch_message(payload.message_id)
@@ -290,16 +301,13 @@ class StellaBot(discord.Client):
                     await self._update(row, message)
                 elif self._should_skip(message):
                     return
-                # 지운 번역을 되살리지 않도록 실패했거나 번역 대상이 아니던 글만
-                elif self._warned(message) or cached and detect_direction(cached.content) is None:
-                    await self._post(message, "\n".join(self._recent) or None)
                 else:
-                    return
+                    await self._post(message, "\n".join(self._recent) or None)
                 await self._clear_warning(message)
-        except Exception as e:
-            self._report_failure(e, "수정", payload.message_id)
-            if message is not None:
-                await self._warn(message)
+            except Exception as e:
+                self._report_failure(e, "수정", payload.message_id)
+                if message is not None:
+                    await self._warn(message)
 
     @staticmethod
     def _too_old(message_id: int) -> bool:
@@ -317,6 +325,9 @@ class StellaBot(discord.Client):
         parts = split_text(translated)
         old_ids = row.chunk_ids()
         webhook = await self._get_webhook()
+        # 일부 조각만 고치고 실패하면 원문을 되돌려도 다시 번역하도록 비워 둠
+        row.orig_text = ""
+        await self.mapping.add(row)
         try:
             for mid, part in zip(old_ids, parts):
                 await webhook.edit_message(mid, content=part, allowed_mentions=NO_MENTIONS)
@@ -379,10 +390,10 @@ class StellaBot(discord.Client):
                 if row is None:
                     return
                 row.trans_ids = [i for i in row.chunk_ids() if i != message_id]
-                if row.trans_ids:
-                    row.trans_id = row.trans_ids[0]
-                    await self.mapping.add(row)
-                else:
-                    await self.mapping.delete(row.orig_id)
+                row.trans_id = row.trans_ids[0] if row.trans_ids else 0
+                if not row.trans_ids:
+                    # 번역문만 지운 글은 다시 번역하지 않도록 빈 기록 유지
+                    row.direction = row.orig_text = row.trans_text = ""
+                await self.mapping.add(row)
         except Exception as e:
             self._report_failure(e, "삭제", message_id)
