@@ -73,7 +73,6 @@ async def main():
         channel_id=int(os.environ["CHANNEL_ID"]),
         translator=translator,
         mapping=mapping,
-        allow_bots=os.getenv("ALLOW_BOT_MESSAGES") == "1",
     )
     try:
         await bot.start(os.environ["DISCORD_TOKEN"])

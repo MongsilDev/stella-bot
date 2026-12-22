@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import logging
 from types import SimpleNamespace
+from unittest import mock
 
 import discord
 import pytest
@@ -227,12 +228,20 @@ async def test_same_message_translated_once(bot):
     assert bot._webhook.sent == ["T:안녕하세요"]
 
 
-async def test_system_and_webhook_messages_skipped(bot):
-    system, hook = _Message(43, "스레드 이름"), _Message(44, "번역문")
+async def test_system_bot_and_other_channel_messages_skipped(bot):
+    system, hook, robot, other = (_Message(i, "번역문") for i in (43, 44, 45, 46))
     system.is_system = lambda: True
     hook.webhook_id = 99
-    await bot.on_message(system)
-    await bot.on_message(hook)
+    robot.author.bot = True
+    other.channel = SimpleNamespace(id=8)
+    for msg in (system, hook, robot, other):
+        await bot.on_message(msg)
+    hook.id = discord.utils.time_snowflake(discord.utils.utcnow())
+    payload = _edit_payload(hook.id, "안녕하세요", before="번역문")
+    payload.data["webhook_id"] = "99"
+    bot.get_channel = mock.Mock(side_effect=AssertionError)
+    await bot.on_raw_message_edit(payload)
+    bot.get_channel.assert_not_called()
     assert bot._webhook is None
 
 
@@ -385,19 +394,6 @@ async def test_revert_after_partial_edit_is_translated_again(bot):
     msg.content, bot._webhook.fail_edit = "안녕", None
     await bot.on_raw_message_edit(_edit_payload(90, "안녕", before="반가워"))
     assert bot._webhook.edited == [(91, "T:안녕")] and msg.marks() == []
-
-
-async def test_other_webhook_edit_is_applied_when_bots_allowed(bot):
-    bot.allow_bots = True
-    msg = _Message(92, "안녕하세요")
-    msg.webhook_id = 500
-    await bot.on_message(msg)
-    msg.content = "반갑습니다"
-    bot.get_channel = lambda cid: _channel_with(msg)
-    payload = _edit_payload(92, msg.content, before="안녕하세요")
-    payload.data["webhook_id"] = "500"
-    await bot.on_raw_message_edit(payload)
-    assert bot._webhook.edited == [(1001, "T:반갑습니다")]
 
 
 async def test_catch_up_translates_only_missed_messages(bot):

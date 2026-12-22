@@ -36,7 +36,6 @@ class StellaBot(discord.Client):
         channel_id: int,
         translator: DeepLClient,
         mapping: MessageMap,
-        allow_bots: bool = False,
     ):
         intents = discord.Intents.default()
         intents.message_content = True
@@ -44,7 +43,6 @@ class StellaBot(discord.Client):
         self.channel_id = channel_id
         self.translator = translator
         self.mapping = mapping
-        self.allow_bots = allow_bots
         self._webhook: discord.Webhook | None = None
         self._webhook_lock = asyncio.Lock()
         self._locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
@@ -107,9 +105,7 @@ class StellaBot(discord.Client):
         if message.channel.id != self.channel_id:
             return True
         reason = None
-        if self._webhook and message.webhook_id == self._webhook.id:
-            reason = "own webhook"
-        elif (message.author.bot or message.webhook_id) and not self.allow_bots:
+        if message.author.bot or message.webhook_id:
             reason = "bot author"
         elif message.is_system():
             reason = "system message"
@@ -217,11 +213,6 @@ class StellaBot(discord.Client):
         return build_reply_line(name, url)
 
     async def on_message(self, message: discord.Message):
-        if message.channel.id != self.channel_id:
-            return
-        if self.allow_bots and self._webhook is None:
-            # 자기 웹훅 글을 구분하지 못하면 번역문을 또 번역
-            await self._get_webhook()
         if not self._should_skip(message):
             await self._handle_new(message)
 
@@ -277,7 +268,7 @@ class StellaBot(discord.Client):
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent):
         if payload.channel_id != self.channel_id:
             return
-        if payload.data.get("webhook_id") and not self.allow_bots:
+        if payload.data.get("webhook_id"):
             return
         content = payload.data.get("content")
         cached = payload.cached_message
