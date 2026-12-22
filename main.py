@@ -2,18 +2,31 @@ import asyncio
 import json
 import logging
 import os
+import re
 
 import sentry_sdk
 from dotenv import load_dotenv
 
 _RECONNECT_LOGGERS = ("discord.client", "discord.gateway")
 _NOISE_EXC_NAMES = ("TimeoutError", "WSServerHandshakeError")
+_WEBHOOK_TOKEN = re.compile(r"(webhooks/\d+/)[^/\s\"'?&]+")
+
+
+def _redact(value):
+    """breadcrumb, 예외 메시지, 요청, span 어디에 있든 디스코드 웹훅 토큰을 가림."""
+    if isinstance(value, str):
+        return _WEBHOOK_TOKEN.sub(r"\1***", value)
+    if isinstance(value, dict):
+        return {k: _redact(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact(v) for v in value]
+    return value
 
 
 def _sentry_before_send(event, hint):
     """discord.py 재연결 중 일시적 네트워크 에러는 Sentry로 보내지 않는다."""
     if event.get("logger") not in _RECONNECT_LOGGERS:
-        return event
+        return _redact(event)
     exc_info = hint.get("exc_info")
     if exc_info:
         name = type(exc_info[1]).__name__
@@ -22,13 +35,14 @@ def _sentry_before_send(event, hint):
     message = (event.get("logentry") or {}).get("message") or ""
     if message.startswith("Attempting a reconnect"):
         return None
-    return event
+    return _redact(event)
 
 
 load_dotenv()
 sentry_sdk.init(
     dsn=os.getenv("SENTRY_DSN", ""),
     before_send=_sentry_before_send,
+    before_send_transaction=lambda event, hint: _redact(event),
     # 핸들러 지역변수에 채팅 원문과 번역문이 있음
     include_local_variables=False,
 )
