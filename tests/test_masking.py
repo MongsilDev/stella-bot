@@ -3,37 +3,16 @@ import pytest
 from bot.masking import mask, unmask
 
 
-def test_custom_emoji_preserved():
-    masked, spans = mask("안녕 <:wave:1234567890>")
-    assert "<:wave:" not in masked
-    assert unmask(masked, spans) == "안녕 <:wave:1234567890>"
-
-
-def test_mention_and_channel_preserved():
-    src = "<@123> <#456> 여기로 와요 <@&789>"
+@pytest.mark.parametrize("src, hidden", [
+    ("안녕 <:wave:1234567890>", ["wave"]),
+    ("<@123> <#456> 여기로 와요 <@&789>", ["@", "#"]),
+    ("이거 봐 ```py\nprint('hi')\n``` 어때", ["print"]),
+    ("`git rebase` 하면 됩니다", ["git"]),
+    ("여기 https://example.com/길고?긴=주소 참고", ["example.com"]),
+])
+def test_token_hidden_and_restored(src, hidden):
     masked, spans = mask(src)
-    assert "@" not in masked and "#" not in masked
-    assert unmask(masked, spans) == src
-
-
-def test_code_block_preserved():
-    src = "이거 봐 ```py\nprint('hi')\n``` 어때"
-    masked, spans = mask(src)
-    assert "print" not in masked
-    assert unmask(masked, spans) == src
-
-
-def test_inline_code_preserved():
-    src = "`git rebase` 하면 돼요"
-    masked, spans = mask(src)
-    assert "git" not in masked
-    assert unmask(masked, spans) == src
-
-
-def test_url_preserved():
-    src = "여기 https://example.com/길고?긴=주소 참고"
-    masked, spans = mask(src)
-    assert "example.com" not in masked
+    assert not any(h in masked for h in hidden)
     assert unmask(masked, spans) == src
 
 

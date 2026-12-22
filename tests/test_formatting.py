@@ -3,40 +3,17 @@ import pytest
 from bot.formatting import build_reply_line, jump_url, split_text, webhook_name
 
 
-def test_reply_line():
-    assert (
-        build_reply_line("몽실", "https://discord.com/channels/1/2/3")
-        == "-# ↩︎ [몽실](https://discord.com/channels/1/2/3)"
-    )
+@pytest.mark.parametrize("name, shown", [
+    ("몽실", "몽실"),
+    ("[A]_b_*", r"［A］\_b\_\*"),
+])
+def test_reply_line(name, shown):
+    url = "https://discord.com/channels/1/2/3"
+    assert build_reply_line(name, url) == f"-# ↩︎ [{shown}]({url})"
 
 
 def test_jump_url():
     assert jump_url(1, 2, 3) == "https://discord.com/channels/1/2/3"
-
-
-def test_split_short_text_single_chunk():
-    assert split_text("짧다") == ["짧다"]
-
-
-def test_split_prefers_newline():
-    text = "a" * 1500 + "\n" + "b" * 1000
-    parts = split_text(text)
-    assert parts == ["a" * 1500, "b" * 1000]
-
-
-def test_split_hard_cut_without_newline():
-    text = "a" * 4500
-    parts = split_text(text)
-    assert [len(p) for p in parts] == [2000, 2000, 500]
-
-
-def test_split_no_empty_chunks():
-    parts = split_text("x" * 2000 + "\n")
-    assert parts == ["x" * 2000]
-
-
-def test_reply_line_escapes_name():
-    assert build_reply_line("[A]_b_*", "u") == r"-# ↩︎ [［A］\_b\_\*](u)"
 
 
 def test_webhook_name_avoids_reserved_words():
@@ -44,8 +21,16 @@ def test_webhook_name_avoids_reserved_words():
     assert webhook_name("몽실") == "몽실"
 
 
-def test_split_prefers_space_over_mid_word():
-    assert split_text("a" * 1500 + " " + "b" * 1000) == ["a" * 1500, "b" * 1000]
+@pytest.mark.parametrize("text, parts", [
+    ("짧다", ["짧다"]),
+    ("a" * 1500 + "\n" + "b" * 1000, ["a" * 1500, "b" * 1000]),
+    ("a" * 1500 + " " + "b" * 1000, ["a" * 1500, "b" * 1000]),
+    ("a" * 4500, ["a" * 2000, "a" * 2000, "a" * 500]),
+    ("x" * 2000 + "\n", ["x" * 2000]),
+    (" \n ", []),
+], ids=["short", "newline", "space", "hard_cut", "trailing_newline", "blank"])
+def test_split(text, parts):
+    assert split_text(text) == parts
 
 
 def test_split_does_not_leave_short_first_line_alone():
@@ -77,7 +62,3 @@ def test_split_code_block_without_newline_terminates():
     parts = split_text("```" + "x" * 5000 + "```")
     assert all(len(p) <= 2000 for p in parts)
     assert sum(p.count("x") for p in parts) == 5000
-
-
-def test_split_blank_text_has_no_parts():
-    assert split_text(" \n ") == []

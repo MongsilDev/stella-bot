@@ -30,10 +30,14 @@ async def test_translate_success():
     result = await client.translate("안녕하세요", "KO", "JA")
     assert result == "こんにちは"
     assert "api-free.deepl.com" in captured["url"]
-    assert captured["body"]["tag_handling"] == "xml"
-    assert captured["body"]["ignore_tags"] == ["x"]
-    assert captured["body"]["source_lang"] == "KO"
-    assert captured["body"]["target_lang"] == "JA"
+    assert captured["body"] == {
+        "text": ["안녕하세요"],
+        "source_lang": "KO",
+        "target_lang": "JA",
+        "tag_handling": "xml",
+        "ignore_tags": ["x"],
+        "model_type": "prefer_quality_optimized",
+    }
 
 
 @pytest.mark.asyncio
@@ -128,22 +132,6 @@ async def test_warmup_swallows_errors():
 
 
 @pytest.mark.asyncio
-async def test_next_gen_model_requested():
-    captured = {}
-
-    def handler(request):
-        import json
-
-        captured["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"translations": [{"text": "x"}]})
-
-    client = make_client(handler)
-    await client.translate("안녕", "KO", "JA")
-    assert captured["body"]["model_type"] == "prefer_quality_optimized"
-    assert "context" not in captured["body"]
-
-
-@pytest.mark.asyncio
 async def test_context_passed_through():
     captured = {}
 
@@ -176,21 +164,6 @@ async def test_glossary_included_when_set():
     )
     await client.translate("안녕", "KO", "JA")
     assert captured["body"]["glossary_id"] == "gid-123"
-
-
-@pytest.mark.asyncio
-async def test_glossary_absent_by_default():
-    captured = {}
-
-    def handler(request):
-        import json
-
-        captured["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"translations": [{"text": "x"}]})
-
-    client = make_client(handler)
-    await client.translate("안녕", "KO", "JA")
-    assert "glossary_id" not in captured["body"]
 
 
 @pytest.mark.asyncio

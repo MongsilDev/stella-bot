@@ -156,11 +156,12 @@ def _recent_id(minutes=1):
     return discord.utils.time_snowflake(at)
 
 
-async def test_edit_with_same_content_is_ignored(bot):
+async def test_edit_with_same_content_is_ignored(bot, caplog):
     await bot.mapping.add(MapRow(orig_id=20, trans_id=30, channel_id=7, author_id=42,
                                  direction="KO>JA", orig_text="안녕", trans_ids=[30]))
     bot.translator = _Translator(RuntimeError("must not translate"))
     await bot.on_raw_message_edit(_edit_payload(20, "안녕"))
+    assert not caplog.records
 
 
 async def test_edit_to_untranslatable_deletes_all_chunks(bot):
