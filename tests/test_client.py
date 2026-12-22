@@ -261,8 +261,10 @@ async def test_delete_while_translating_removes_translation(bot):
 
 async def test_edit_while_translating_updates_translation(bot):
     bot.translator = _SlowTranslator()
-    posting = asyncio.create_task(bot.on_message(_Message(46, "안녕하세요")))
+    msg = _Message(46, "안녕하세요")
+    posting = asyncio.create_task(bot.on_message(msg))
     await bot.translator.started.wait()
+    msg.content = "반갑습니다"
     bot.get_channel = lambda cid: _channel_with(_Message(46, "반갑습니다"))
     editing = asyncio.create_task(
         bot.on_raw_message_edit(_edit_payload(46, "반갑습니다", before="안녕하세요")))
@@ -438,3 +440,12 @@ async def test_webhook_created_once_when_requested_together(bot):
     get = StellaBot._get_webhook
     a, b = await asyncio.gather(get(bot), get(bot))
     assert a is b and len(created) == 1
+
+
+@pytest.mark.parametrize("before", ["반가워", None])
+async def test_text_removed_after_failed_edit_deletes_translation(bot, before):
+    await bot.mapping.add(MapRow(orig_id=93, trans_id=94, channel_id=7, author_id=42,
+                                 direction="KO>JA", orig_text=""))
+    bot.get_channel = lambda cid: _channel_with(_Message(93, ""))
+    await bot.on_raw_message_edit(_edit_payload(93, "", before=before))
+    assert bot._webhook.deleted == [94] and await bot.mapping.lookup(93) is None

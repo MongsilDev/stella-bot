@@ -247,6 +247,8 @@ class StellaBot(discord.Client):
 
     async def _post(self, message: discord.Message, context: str | None):
         started = time.monotonic()
+        # 번역 중에 원문이 수정되면 discord.py가 이 객체의 content를 바꿈
+        content = message.content
         result = await self._render(message, context)
         if result is None:
             return
@@ -263,7 +265,7 @@ class StellaBot(discord.Client):
                     author_id=message.author.id,
                     direction=direction,
                     author_name=author.display_name,
-                    orig_text=message.content,
+                    orig_text=content,
                     trans_text=translated,
                     trans_ids=ids,
                 )
@@ -291,7 +293,7 @@ class StellaBot(discord.Client):
                         return
                 elif row.orig_id != payload.message_id or not row.chunk_ids():
                     return
-                elif not cached and content == row.orig_text:
+                elif not cached and row.orig_text and content == row.orig_text:
                     return
                 try:
                     message = await (await self._get_channel()).fetch_message(payload.message_id)
@@ -314,7 +316,7 @@ class StellaBot(discord.Client):
         return discord.utils.utcnow() - discord.utils.snowflake_time(message_id) > RETRY_LIMIT
 
     async def _update(self, row: MapRow, message: discord.Message):
-        if message.content == row.orig_text:
+        if row.orig_text and message.content == row.orig_text:
             return
         result = await self._render(message, "\n".join(self._recent) or None)
         if result is None:
