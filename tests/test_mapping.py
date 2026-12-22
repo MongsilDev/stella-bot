@@ -109,3 +109,22 @@ async def test_open_migrates_old_schema(tmp_path):
         assert (await cur.fetchone())[0] == 0
     finally:
         await m.close()
+
+
+async def test_lookup_by_later_chunk(store):
+    await store.add(MapRow(orig_id=80, trans_id=81, channel_id=7, author_id=1,
+                           direction="KO>JA", trans_ids=[81, 82]))
+    assert (await store.lookup(82)).orig_id == 80
+    assert await store.lookup(8) is None
+
+
+async def test_update_keeps_created_at_and_purge(store):
+    row = MapRow(orig_id=83, trans_id=84, channel_id=7, author_id=1, direction="KO>JA")
+    await store.add(row)
+    await store._db.execute(
+        "UPDATE message_map SET created_at = datetime('now', '-91 days') WHERE orig_id = 83")
+    row.orig_text = "수정"
+    await store.add(row)
+    assert (await store.lookup(83)).orig_text == "수정"
+    await store.purge()
+    assert await store.lookup(83) is None

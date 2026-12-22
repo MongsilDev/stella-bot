@@ -1,5 +1,4 @@
 import os
-import time
 from dataclasses import dataclass, field
 
 import aiosqlite
@@ -43,7 +42,6 @@ class MapRow:
 
 class MessageMap:
     _db: aiosqlite.Connection
-    _purged_at: float = 0.0
 
     async def open(self, path: str):
         self._db = await aiosqlite.connect(path)
@@ -67,16 +65,18 @@ class MessageMap:
         await self._db.execute(
             "DELETE FROM message_map WHERE created_at < datetime('now', ?)", (f"-{RETENTION_DAYS} days",))
         await self._db.commit()
-        self._purged_at = time.monotonic()
 
     async def add(self, row: MapRow):
-        if time.monotonic() - self._purged_at > 86400:
-            await self.purge()
         await self._db.execute(
-            "INSERT OR REPLACE INTO message_map"
+            "INSERT INTO message_map"
             " (orig_id, trans_id, channel_id, author_id, direction, author_name,"
             " orig_text, trans_text, trans_ids, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"
+            # created_at은 처음 저장한 시각으로 유지. 수정해도 보관 기간은 그대로
+            " ON CONFLICT(orig_id) DO UPDATE SET trans_id = excluded.trans_id,"
+            " direction = excluded.direction, author_name = excluded.author_name,"
+            " orig_text = excluded.orig_text, trans_text = excluded.trans_text,"
+            " trans_ids = excluded.trans_ids",
             (
                 row.orig_id,
                 row.trans_id,
@@ -95,8 +95,9 @@ class MessageMap:
         cur = await self._db.execute(
             "SELECT orig_id, trans_id, channel_id, author_id, direction, author_name,"
             " orig_text, trans_text, trans_ids"
-            " FROM message_map WHERE orig_id = ? OR trans_id = ?",
-            (message_id, message_id),
+            " FROM message_map WHERE orig_id = ? OR trans_id = ?"
+            " OR ',' || trans_ids || ',' LIKE '%,' || ? || ',%'",
+            (message_id, message_id, message_id),
         )
         row = await cur.fetchone()
         if not row:

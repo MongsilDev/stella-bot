@@ -1,12 +1,15 @@
 import asyncio
+import datetime
 import logging
 import time
 from collections import deque
+from weakref import WeakValueDictionary
 
 import discord
+from discord.ext import tasks
 
 from bot.detect import detect_direction
-from bot.formatting import build_reply_line, jump_url, split_text
+from bot.formatting import build_reply_line, jump_url, split_text, webhook_name
 from bot.mapping import MapRow, MessageMap
 from bot.masking import mask, strip_discord_tokens, unmask
 from bot.translator import DeepLClient, QuotaExceeded, TranslationError
@@ -15,6 +18,11 @@ log = logging.getLogger("stella-bot")
 WEBHOOK_NAME = "stella-bot"
 NO_MENTIONS = discord.AllowedMentions.none()
 QUOTA_REPORT_INTERVAL = 3600
+WARNING = "⚠️"
+# 재시작하거나 연결이 끊긴 사이에 올라온 글을 찾는 범위
+CATCH_UP = datetime.timedelta(minutes=10)
+# 번역이 없던 글을 수정했을 때 새로 번역하는 기한. 번역이 대화 맨 아래에 올라가 오래된 글은 제외
+RETRY_LIMIT = datetime.timedelta(hours=1)
 
 # 음성 기능을 쓰지 않아 PyNaCl, davey 미설치 경고를 끔
 discord.VoiceClient.warn_nacl = False
@@ -38,26 +46,62 @@ class StellaBot(discord.Client):
         self.mapping = mapping
         self.allow_bots = allow_bots
         self._webhook: discord.Webhook | None = None
+        self._webhook_lock = asyncio.Lock()
+        self._locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._recent: deque[str] = deque(maxlen=5)
         self._quota_reported_at: float | None = None
+
+    async def setup_hook(self):
+        self._purge.start()
+
+    @tasks.loop(hours=24)
+    async def _purge(self):
+        try:
+            await self.mapping.purge()
+        except Exception:
+            log.exception("보관 기간이 지난 기록 삭제 실패")
 
     async def on_ready(self):
         log.info("로그인: %s", self.user)
         await asyncio.gather(self._get_webhook(), self.translator.warmup())
         log.info("워밍업 완료")
+        await self._catch_up()
+
+    async def _catch_up(self):
+        channel = await self._get_channel()
+        after = discord.utils.utcnow() - CATCH_UP
+        async for message in channel.history(after=after, limit=None, oldest_first=True):
+            if not self._should_skip(message) and not self._warned(message):
+                await self._handle_new(message)
+
+    def _lock(self, message_id: int) -> asyncio.Lock:
+        """같은 원문의 게시, 수정, 삭제가 겹치지 않게 하는 잠금."""
+        return self._locks.setdefault(message_id, asyncio.Lock())
+
+    async def _get_channel(self):
+        return self.get_channel(self.channel_id) or await self.fetch_channel(self.channel_id)
 
     async def _get_webhook(self) -> discord.Webhook:
-        if self._webhook is None:
-            channel = self.get_channel(self.channel_id) or await self.fetch_channel(
-                self.channel_id
-            )
-            for wh in await channel.webhooks():
-                if wh.name == WEBHOOK_NAME and wh.user == self.user:
-                    self._webhook = wh
-                    break
-            else:
-                self._webhook = await channel.create_webhook(name=WEBHOOK_NAME)
-        return self._webhook
+        async with self._webhook_lock:
+            if self._webhook is None:
+                channel = await self._get_channel()
+                for wh in await channel.webhooks():
+                    if wh.name == WEBHOOK_NAME and wh.user == self.user:
+                        self._webhook = wh
+                        break
+                else:
+                    self._webhook = await channel.create_webhook(name=WEBHOOK_NAME)
+            return self._webhook
+
+    async def _member(self, message: discord.Message):
+        """서버 별명과 서버 아바타가 있는 작성자. 기록에서 읽은 메시지에는 전역 이름뿐."""
+        author = message.author
+        if isinstance(author, discord.Member) or message.webhook_id or message.guild is None:
+            return author
+        try:
+            return await message.guild.fetch_member(author.id)
+        except discord.HTTPException:
+            return author
 
     def _should_skip(self, message: discord.Message) -> bool:
         if message.channel.id != self.channel_id:
@@ -65,8 +109,10 @@ class StellaBot(discord.Client):
         reason = None
         if self._webhook and message.webhook_id == self._webhook.id:
             reason = "own webhook"
-        elif message.author.bot and not self.allow_bots:
+        elif (message.author.bot or message.webhook_id) and not self.allow_bots:
             reason = "bot author"
+        elif message.is_system():
+            reason = "system message"
         elif not message.content.strip():
             reason = "empty content"
         if reason:
@@ -84,37 +130,48 @@ class StellaBot(discord.Client):
             self._quota_reported_at = now
         log.error("번역 실패 (%s %s): %s: %s", kind, ref, type(e).__name__, e, exc_info=e)
 
-    async def _send_parts(self, message: discord.Message, parts: list[str]) -> list[int]:
-        """웹훅으로 조각을 순서대로 게시. 웹훅이 지워졌으면 다시 만들어 남은 조각을 한 번 더 보냄."""
+    async def _send_parts(self, author, parts: list[str]) -> list[int]:
+        """웹훅으로 조각을 순서대로 게시. 웹훅이 지워졌으면 다시 만들어 남은 조각을 한 번 더 전송."""
         ids: list[int] = []
         retried = False
-        while len(ids) < len(parts):
-            webhook = await self._get_webhook()
-            try:
-                sent = await webhook.send(
-                    parts[len(ids)],
-                    username=message.author.display_name,
-                    avatar_url=message.author.display_avatar.url,
-                    wait=True,
-                    allowed_mentions=NO_MENTIONS,
-                )
-            except discord.NotFound:
-                if retried:
-                    raise
-                retried = True
-                log.warning("웹훅이 없어 다시 가져옴 (메시지 %s)", message.id)
-                self._webhook = None
-                continue
-            ids.append(sent.id)
+        try:
+            while len(ids) < len(parts):
+                webhook = await self._get_webhook()
+                try:
+                    sent = await webhook.send(
+                        parts[len(ids)],
+                        username=webhook_name(author.display_name),
+                        avatar_url=author.display_avatar.url,
+                        wait=True,
+                        allowed_mentions=NO_MENTIONS,
+                    )
+                except discord.NotFound:
+                    if retried:
+                        raise
+                    retried = True
+                    log.warning("웹훅이 없어 다시 가져옴")
+                    self._webhook = None
+                    continue
+                ids.append(sent.id)
+        except Exception:
+            # 앞부분만 남은 번역문은 대응 기록이 없어 나중에 삭제 불가
+            await self._delete_parts(ids)
+            raise
         return ids
 
     async def _delete_parts(self, ids: list[int]) -> None:
-        webhook = await self._get_webhook()
+        """한 조각이 실패해도 나머지는 계속 삭제."""
         for mid in ids:
             try:
-                await webhook.delete_message(mid)
+                try:
+                    await (await self._get_webhook()).delete_message(mid)
+                except discord.NotFound:
+                    # 웹훅이 바뀌었으면 예전 웹훅의 글은 봇 권한으로만 삭제 가능
+                    await (await self._get_channel()).get_partial_message(mid).delete()
             except discord.NotFound:
                 pass
+            except Exception as e:
+                self._report_failure(e, "번역문 삭제", mid)
 
     async def _render(
         self, message: discord.Message, context: str | None
@@ -150,35 +207,48 @@ class StellaBot(discord.Client):
         url = jump_url(message.guild.id, self.channel_id, link_id)
         name = row.author_name if row else ""
         if not name:
-            resolved = ref.resolved
-            if isinstance(resolved, discord.Message):
-                name = resolved.author.display_name
-            else:
-                try:
-                    fetched = await message.channel.fetch_message(ref.message_id)
-                    name = fetched.author.display_name
-                except discord.HTTPException:
-                    name = "原文" if target == "JA" else "원문"
+            replied = ref.resolved
+            try:
+                if not isinstance(replied, discord.Message):
+                    replied = await message.channel.fetch_message(ref.message_id)
+                name = (await self._member(replied)).display_name
+            except discord.HTTPException:
+                name = "原文" if target == "JA" else "원문"
         return build_reply_line(name, url)
 
     async def on_message(self, message: discord.Message):
-        # 자기 웹훅 판별 전에 웹훅 캐시가 없으면 채워둔다
-        if self._webhook is None and message.channel.id == self.channel_id:
-            await self._get_webhook()
-        if self._should_skip(message):
+        if message.channel.id != self.channel_id:
             return
+        if self.allow_bots and self._webhook is None:
+            # 자기 웹훅 글을 구분하지 못하면 번역문을 또 번역
+            await self._get_webhook()
+        if not self._should_skip(message):
+            await self._handle_new(message)
+
+    async def _handle_new(self, message: discord.Message):
         context = "\n".join(self._recent) or None
-        self._recent.append(
-            strip_discord_tokens(f"{message.author.display_name}: {message.content}")
-        )
         try:
-            started = time.monotonic()
-            result = await self._render(message, context)
-            if result is None:
-                return
-            translated, direction = result
-            ids = await self._send_parts(message, split_text(translated))
-            log.info("번역 게시 %dms", (time.monotonic() - started) * 1000)
+            async with self._lock(message.id):
+                if await self.mapping.lookup(message.id):
+                    return
+                self._recent.append(
+                    strip_discord_tokens(f"{message.author.display_name}: {message.content}")
+                )
+                await self._post(message, context)
+        except Exception as e:
+            self._report_failure(e, "메시지", message.id)
+            await self._warn(message)
+
+    async def _post(self, message: discord.Message, context: str | None):
+        started = time.monotonic()
+        result = await self._render(message, context)
+        if result is None:
+            return
+        translated, direction = result
+        author = await self._member(message)
+        ids = await self._send_parts(author, split_text(translated))
+        log.info("번역 게시 %dms", (time.monotonic() - started) * 1000)
+        try:
             await self.mapping.add(
                 MapRow(
                     orig_id=message.id,
@@ -186,83 +256,133 @@ class StellaBot(discord.Client):
                     channel_id=self.channel_id,
                     author_id=message.author.id,
                     direction=direction,
-                    author_name=message.author.display_name,
+                    author_name=author.display_name,
                     orig_text=message.content,
                     trans_text=translated,
                     trans_ids=ids,
                 )
             )
-        except (QuotaExceeded, TranslationError, discord.HTTPException) as e:
-            self._report_failure(e, "메시지", message.id)
-            try:
-                await message.add_reaction("⚠️")
-            except discord.HTTPException:
-                pass
+        except Exception:
+            await self._delete_parts(ids)
+            raise
 
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent):
-        if payload.channel_id != self.channel_id:
+        if payload.channel_id != self.channel_id or payload.data.get("webhook_id"):
             return
-        row = await self.mapping.lookup(payload.message_id)
-        if row is None or row.orig_id != payload.message_id:
-            return
+        content = payload.data.get("content")
+        cached = payload.cached_message
         # 임베드 미리보기가 추가될 때도 수정 이벤트 발생
-        if payload.data.get("content") == row.orig_text:
+        if cached and cached.content == content:
             return
         message = None
         try:
-            channel = self.get_channel(self.channel_id) or await self.fetch_channel(
-                self.channel_id
-            )
-            try:
-                message = await channel.fetch_message(payload.message_id)
-            except discord.NotFound:
-                return
-            if message.content == row.orig_text:
-                return
-            result = await self._render(message, "\n".join(self._recent) or None)
-            if result is None:
-                await self._delete_parts(row.chunk_ids())
-                await self.mapping.delete(row.orig_id)
+            async with self._lock(payload.message_id):
+                row = await self.mapping.lookup(payload.message_id)
+                if row and (row.orig_id != payload.message_id or not cached and content == row.orig_text):
+                    return
+                if row is None and self._too_old(payload.message_id):
+                    return
+                try:
+                    message = await (await self._get_channel()).fetch_message(payload.message_id)
+                except discord.NotFound:
+                    return
+                if row:
+                    await self._update(row, message)
+                elif self._should_skip(message):
+                    return
+                # 지운 번역을 되살리지 않도록 실패했거나 번역 대상이 아니던 글만
+                elif self._warned(message) or cached and detect_direction(cached.content) is None:
+                    await self._post(message, "\n".join(self._recent) or None)
+                else:
+                    return
                 await self._clear_warning(message)
-                return
-            translated, direction = result
-            parts = split_text(translated)
-            old_ids = row.chunk_ids()
-            webhook = await self._get_webhook()
-            for mid, part in zip(old_ids, parts):
-                await webhook.edit_message(mid, content=part, allowed_mentions=NO_MENTIONS)
-            new_ids = old_ids[: len(parts)]
-            if len(parts) > len(old_ids):
-                new_ids += await self._send_parts(message, parts[len(old_ids):])
-            await self._delete_parts(old_ids[len(parts):])
-            row.trans_id = new_ids[0]
-            row.trans_ids = new_ids
-            row.direction = direction
-            row.orig_text = message.content
-            row.trans_text = translated
-            await self.mapping.add(row)
-            await self._clear_warning(message)
-        except (QuotaExceeded, TranslationError, discord.HTTPException) as e:
+        except Exception as e:
             self._report_failure(e, "수정", payload.message_id)
             if message is not None:
-                try:
-                    await message.add_reaction("⚠️")
-                except discord.HTTPException:
-                    pass
+                await self._warn(message)
+
+    @staticmethod
+    def _too_old(message_id: int) -> bool:
+        return discord.utils.utcnow() - discord.utils.snowflake_time(message_id) > RETRY_LIMIT
+
+    async def _update(self, row: MapRow, message: discord.Message):
+        if message.content == row.orig_text:
+            return
+        result = await self._render(message, "\n".join(self._recent) or None)
+        if result is None:
+            await self._delete_parts(row.chunk_ids())
+            await self.mapping.delete(row.orig_id)
+            return
+        translated, direction = result
+        parts = split_text(translated)
+        old_ids = row.chunk_ids()
+        webhook = await self._get_webhook()
+        try:
+            for mid, part in zip(old_ids, parts):
+                await webhook.edit_message(mid, content=part, allowed_mentions=NO_MENTIONS)
+            kept = old_ids[: len(parts)]
+        except discord.NotFound:
+            # 웹훅이 바뀌었으면 예전 번역문은 수정 불가. 새로 올리고 삭제
+            log.warning("번역문을 고칠 수 없어 다시 게시 (메시지 %s)", row.orig_id)
+            self._webhook = None
+            kept = []
+        new_ids = list(kept)
+        if len(parts) > len(kept):
+            new_ids += await self._send_parts(await self._member(message), parts[len(kept):])
+        row.trans_id = new_ids[0]
+        row.trans_ids = new_ids
+        row.direction = direction
+        row.orig_text = message.content
+        row.trans_text = translated
+        await self.mapping.add(row)
+        await self._delete_parts(old_ids[len(kept):])
+
+    @staticmethod
+    def _warned(message: discord.Message) -> bool:
+        return any(str(r.emoji) == WARNING and r.me for r in message.reactions)
+
+    async def _warn(self, message: discord.Message):
+        try:
+            await message.add_reaction(WARNING)
+        except discord.HTTPException as e:
+            log.warning("경고 반응 추가 실패 (메시지 %s): %s", message.id, e)
 
     async def _clear_warning(self, message: discord.Message):
-        if any(str(r.emoji) == "⚠️" and r.me for r in message.reactions):
+        if self._warned(message):
             try:
-                await message.remove_reaction("⚠️", self.user)
+                await message.remove_reaction(WARNING, self.user)
             except discord.HTTPException:
                 pass
 
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent):
-        if payload.channel_id != self.channel_id:
-            return
-        row = await self.mapping.lookup(payload.message_id)
-        if row is None:
-            return
-        if row.orig_id == payload.message_id:
-            await self._delete_parts(row.chunk_ids())
-        await self.mapping.delete(row.orig_id)
+        if payload.channel_id == self.channel_id:
+            await self._on_deleted(payload.message_id)
+
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent):
+        if payload.channel_id == self.channel_id:
+            for mid in payload.message_ids:
+                await self._on_deleted(mid)
+
+    async def _on_deleted(self, message_id: int):
+        try:
+            # 번역 중에 지운 글은 게시가 끝난 뒤 함께 삭제
+            async with self._lock(message_id):
+                row = await self.mapping.lookup(message_id)
+                if row is None:
+                    return
+                if row.orig_id == message_id:
+                    await self._delete_parts(row.chunk_ids())
+                    await self.mapping.delete(message_id)
+                    return
+            async with self._lock(row.orig_id):
+                row = await self.mapping.lookup(message_id)
+                if row is None:
+                    return
+                row.trans_ids = [i for i in row.chunk_ids() if i != message_id]
+                if row.trans_ids:
+                    row.trans_id = row.trans_ids[0]
+                    await self.mapping.add(row)
+                else:
+                    await self.mapping.delete(row.orig_id)
+        except Exception as e:
+            self._report_failure(e, "삭제", message_id)
