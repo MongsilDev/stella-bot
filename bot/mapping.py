@@ -36,9 +36,6 @@ class MapRow:
     # 2000자를 넘어 나눠 보낸 번역문의 전체 메시지 ID. trans_id는 첫 조각, 번역문만 지웠으면 0
     trans_ids: list[int] = field(default_factory=list)
 
-    def chunk_ids(self) -> list[int]:
-        return self.trans_ids or ([self.trans_id] if self.trans_id else [])
-
 
 class MessageMap:
     _db: aiosqlite.Connection
@@ -48,17 +45,6 @@ class MessageMap:
         if path != ":memory:":
             os.chmod(path, 0o600)
         await self._db.executescript(SCHEMA)
-        cur = await self._db.execute("PRAGMA table_info(message_map)")
-        columns = [c[1] for c in await cur.fetchall()]
-        for missing in {"author_name", "orig_text", "trans_text", "trans_ids"} - set(columns):
-            await self._db.execute(
-                f"ALTER TABLE message_map ADD COLUMN {missing} TEXT NOT NULL DEFAULT ''"
-            )
-        if "created_at" not in columns:
-            # ADD COLUMN은 CURRENT_TIMESTAMP 기본값을 받지 않아 add()에서 직접 채움
-            await self._db.execute("ALTER TABLE message_map ADD COLUMN created_at TEXT")
-            await self._db.execute("UPDATE message_map SET created_at = CURRENT_TIMESTAMP")
-        await self._db.commit()
         await self.purge()
 
     async def purge(self):
@@ -70,8 +56,8 @@ class MessageMap:
         await self._db.execute(
             "INSERT INTO message_map"
             " (orig_id, trans_id, channel_id, author_id, direction, author_name,"
-            " orig_text, trans_text, trans_ids, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"
+            " orig_text, trans_text, trans_ids)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             # created_at은 처음 저장한 시각으로 유지. 수정해도 보관 기간은 그대로
             " ON CONFLICT(orig_id) DO UPDATE SET trans_id = excluded.trans_id,"
             " direction = excluded.direction, author_name = excluded.author_name,"

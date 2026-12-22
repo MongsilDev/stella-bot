@@ -313,7 +313,7 @@ async def test_edit_without_row(bot, before, minutes, sent):
 
 async def test_edit_back_to_translated_text_clears_warning(bot):
     await bot.mapping.add(MapRow(orig_id=48, trans_id=50, channel_id=7, author_id=42,
-                                 direction="KO>JA", orig_text="안녕"))
+                                 direction="KO>JA", orig_text="안녕", trans_ids=[50]))
     msg = _Message(48, "안녕")
     await msg.add_reaction("⚠️")
     bot.get_channel = lambda cid: _channel_with(msg)
@@ -346,7 +346,7 @@ async def test_delete_continues_after_one_part_fails(bot, caplog):
 async def test_bulk_delete_removes_translations(bot):
     for i in (70, 71):
         await bot.mapping.add(MapRow(orig_id=i, trans_id=i + 10, channel_id=7, author_id=42,
-                                     direction="KO>JA"))
+                                     direction="KO>JA", trans_ids=[i + 10]))
     await bot.on_raw_bulk_message_delete(
         SimpleNamespace(channel_id=7, message_ids={70, 71}))
     assert sorted(bot._webhook.deleted) == [80, 81]
@@ -375,7 +375,7 @@ async def test_dismissed_translation_is_not_revived(bot):
 
 async def test_revert_after_partial_edit_is_translated_again(bot):
     await bot.mapping.add(MapRow(orig_id=90, trans_id=91, channel_id=7, author_id=42,
-                                 direction="KO>JA", orig_text="안녕"))
+                                 direction="KO>JA", orig_text="안녕", trans_ids=[91]))
     msg = _Message(90, "반가워")
     bot.get_channel = lambda cid: _channel_with(msg)
     bot.hooks[0].fail_edit = _http_error(discord.HTTPException, 500)
@@ -410,7 +410,7 @@ async def test_catch_up_translates_only_missed_messages(bot):
 
     missed.channel.fetch_message = gone.channel.fetch_message = fetch_message
     await bot.mapping.add(MapRow(orig_id=75, trans_id=78, channel_id=7, author_id=42,
-                                 direction="KO>JA"))
+                                 direction="KO>JA", trans_ids=[78]))
     await failed.add_reaction("⚠️")
 
     async def history(**kw):
@@ -445,7 +445,7 @@ async def test_webhook_created_once_when_requested_together(bot):
 @pytest.mark.parametrize("before", ["반가워", None])
 async def test_text_removed_after_failed_edit_deletes_translation(bot, before):
     await bot.mapping.add(MapRow(orig_id=93, trans_id=94, channel_id=7, author_id=42,
-                                 direction="KO>JA", orig_text=""))
+                                 direction="KO>JA", orig_text="", trans_ids=[94]))
     bot.get_channel = lambda cid: _channel_with(_Message(93, ""))
     await bot.on_raw_message_edit(_edit_payload(93, "", before=before))
     assert bot._webhook.deleted == [94] and await bot.mapping.lookup(93) is None

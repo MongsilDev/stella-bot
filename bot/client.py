@@ -291,7 +291,7 @@ class StellaBot(discord.Client):
                 if row is None:
                     if self._too_old(payload.message_id):
                         return
-                elif row.orig_id != payload.message_id or not row.chunk_ids():
+                elif row.orig_id != payload.message_id or not row.trans_ids:
                     return
                 elif not cached and row.orig_text and content == row.orig_text:
                     return
@@ -320,12 +320,12 @@ class StellaBot(discord.Client):
             return
         result = await self._render(message, "\n".join(self._recent) or None)
         if result is None:
-            await self._delete_parts(row.chunk_ids())
+            await self._delete_parts(row.trans_ids)
             await self.mapping.delete(row.orig_id)
             return
         translated, direction = result
         parts = split_text(translated)
-        old_ids = row.chunk_ids()
+        old_ids = row.trans_ids
         webhook = await self._get_webhook()
         # 일부 조각만 고치고 실패하면 원문을 되돌려도 다시 번역하도록 비워 둠
         row.orig_text = ""
@@ -384,14 +384,14 @@ class StellaBot(discord.Client):
                 if row is None:
                     return
                 if row.orig_id == message_id:
-                    await self._delete_parts(row.chunk_ids())
+                    await self._delete_parts(row.trans_ids)
                     await self.mapping.delete(message_id)
                     return
             async with self._lock(row.orig_id):
                 row = await self.mapping.lookup(message_id)
                 if row is None:
                     return
-                row.trans_ids = [i for i in row.chunk_ids() if i != message_id]
+                row.trans_ids = [i for i in row.trans_ids if i != message_id]
                 row.trans_id = row.trans_ids[0] if row.trans_ids else 0
                 if not row.trans_ids:
                     # 번역문만 지운 글은 다시 번역하지 않도록 빈 기록 유지
