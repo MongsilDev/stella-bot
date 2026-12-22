@@ -1,24 +1,26 @@
+import html
 import re
 
+# 괄호는 짝이 맞을 때만 주소에 포함. [글자](주소)의 닫는 괄호 보호
+URL = r"https?://(?:\([^\s<>()]*\)|[^\s<>()])+"
 PRESERVE = re.compile(
     r"```.*?```"
     r"|`[^`\n]+`"
     r"|<a?:\w+:\d+>"
     r"|<@!?\d+>|<@&\d+>|<#\d+>"
-    r"|https?://\S+",
+    r"|<t:-?\d+(?::\w)?>"
+    r"|</[^:<>\n]+:\d+>"
+    r"|<id:[\w:-]+>"
+    rf"|<{URL}>|{URL}",
     re.S,
 )
-TOKEN = re.compile(r'<x i="(\d+)"\s*/>')
+TOKEN = re.compile(r'<x i="(\d+)"\s*(?:/>|></x>)')
 EMOJI = re.compile(r"<a?:(\w+):\d+>")
 MENTION = re.compile(r"<@!?\d+>|<@&\d+>|<#\d+>")
 
 
 def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def _unescape(text: str) -> str:
-    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
 
 def mask(text: str) -> tuple[str, list[str]]:
@@ -39,14 +41,31 @@ def mask(text: str) -> tuple[str, list[str]]:
     return "".join(out), spans
 
 
-def unmask(text: str, spans: list[str]) -> str:
-    text = _unescape(text)
-
-    def repl(m: re.Match) -> str:
+def unmask(text: str, spans: list[str], masked: str = "") -> str:
+    """토큰을 원문으로 복원. masked(번역 전 글)를 주면 번역에서 늘어난 줄바꿈도 복원."""
+    gaps = {int(m[1]): m[2] for m in re.finditer(TOKEN.pattern + r"(\s*)", masked)}
+    out: list[str] = []
+    seen: set[int] = set()
+    last = 0
+    for m in TOKEN.finditer(text):
         i = int(m.group(1))
-        return spans[i] if i < len(spans) else m.group(0)
-
-    return TOKEN.sub(repl, text)
+        out.append(html.unescape(text[last : m.start()]))
+        last = m.end()
+        if i >= len(spans):
+            out.append(m.group(0))
+            continue
+        out.append(spans[i])
+        seen.add(i)
+        gap = re.compile(r"\s*").match(text, last).group()
+        if "\n" in gaps.get(i, "") and gap.count("\n") > gaps[i].count("\n"):
+            out.append(gaps[i])
+            last += len(gap)
+    out.append(html.unescape(text[last:]))
+    # 번역에서 빠진 멘션과 링크는 끝에 추가
+    for i, span in enumerate(spans):
+        if i not in seen:
+            out.append(("\n" if span.startswith("```") else " ") + span)
+    return "".join(out)
 
 
 def strip_discord_tokens(text: str) -> str:

@@ -129,7 +129,9 @@ class StellaBot(discord.Client):
             self.translator.translate(masked, source, target, context=context),
             self._reply_line(message, target),
         )
-        translated = unmask(translated, spans)
+        translated = unmask(translated, spans, masked)
+        if not translated.strip():
+            raise TranslationError("빈 번역문")
         if line:
             translated = f"{line}\n{translated}"
         return translated, f"{source}>{target}"

@@ -44,3 +44,18 @@ def test_jamo_only_skipped():
 
 def test_jamo_does_not_outweigh_kana():
     assert detect_direction("ㅋㅋㅋㅋㅋ ありがとう") == ("JA", "KO")
+
+
+def test_preserved_spans_do_not_decide_language():
+    assert detect_direction("https://namu.wiki/w/이터널리턴") is None
+    assert detect_direction("`한글코드` <:한글이모지:123>") is None
+    assert detect_direction("これ見て https://namu.wiki/w/이터널리턴리턴리턴") == ("JA", "KO")
+
+
+def test_shared_punctuation_is_not_japanese():
+    assert detect_direction("a・b ー") is None
+
+
+def test_halfwidth_kana():
+    assert detect_direction("ｱﾘｶﾞﾄ") == ("JA", "KO")
+    assert detect_direction("gg (ﾉ") is None

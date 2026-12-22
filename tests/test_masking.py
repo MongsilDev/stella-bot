@@ -1,3 +1,5 @@
+import pytest
+
 from bot.masking import mask, unmask
 
 
@@ -76,3 +78,38 @@ def test_strip_discord_tokens_for_context():
     assert "<" not in out and ">" not in out
     assert ":jan:" in out
     assert "하레" in out
+
+
+@pytest.mark.parametrize("token", [
+    "<t:1766380000:R>", "<t:1766380000>", "</상점 보기:1234567890>",
+    "<id:customize>", "<https://a.com/b>", "https://a.com/위키_(게임)",
+])
+def test_other_discord_tokens_preserved(token):
+    masked, spans = mask(f"내일 {token} 시작")
+    assert spans == [token]
+    assert masked == '내일 <x i="0"/> 시작'
+
+
+def test_masked_link_keeps_closing_parenthesis():
+    masked, spans = mask("[여기](https://a.com)를 보세요")
+    assert spans == ["https://a.com"]
+    assert masked == '[여기](<x i="0"/>)를 보세요'
+
+
+def test_url_in_angle_brackets_and_korean_particle():
+    assert mask("(https://a.com)에서")[1] == ["https://a.com"]
+
+
+def test_typed_token_is_not_replaced():
+    masked, spans = mask('<x i="0"/> 써 봐 `코드`')
+    assert unmask(masked, spans) == '<x i="0"/> 써 봐 `코드`'
+
+
+def test_missing_token_is_appended():
+    assert unmask("안녕", ["<@1>", "```a```"]) == "안녕 <@1>\n```a```"
+
+
+def test_extra_newlines_after_token_removed():
+    masked, spans = mask("링크 https://a.com\n다음 줄 <@1> 끝")
+    out = unmask('リンク <x i="0"/>\n\n次の行 <x i="1"/> 終わり', spans, masked)
+    assert out == "リンク https://a.com\n次の行 <@1> 終わり"
