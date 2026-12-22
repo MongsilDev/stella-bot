@@ -23,10 +23,17 @@ WARNING = "⚠️"
 CATCH_UP = datetime.timedelta(minutes=10)
 # 번역이 없던 글을 수정했을 때 새로 번역하는 기한. 번역이 대화 맨 아래에 올라가 오래된 글은 제외
 RETRY_LIMIT = datetime.timedelta(hours=1)
+# 유료 키라 글 하나를 계속 수정해도 매번 요금 발생. 한 사람이 한 시간에 번역할 수 있는 글자 수
+AUTHOR_WINDOW = 3600
+AUTHOR_CHARS = 10_000
 
 # 음성 기능을 쓰지 않아 PyNaCl, davey 미설치 경고를 끔
 discord.VoiceClient.warn_nacl = False
 discord.VoiceClient.warn_dave = False
+
+
+class AuthorLimitExceeded(Exception):
+    pass
 
 
 class StellaBot(discord.Client):
@@ -48,6 +55,7 @@ class StellaBot(discord.Client):
         self._locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._recent: deque[str] = deque(maxlen=5)
         self._quota_reported_at: float | None = None
+        self._spent: dict[int, deque[tuple[float, int]]] = {}
 
     async def setup_hook(self):
         self._purge.start()
@@ -116,7 +124,19 @@ class StellaBot(discord.Client):
             return True
         return False
 
+    def _charge(self, author_id: int, chars: int) -> None:
+        now = time.monotonic()
+        spent = self._spent.setdefault(author_id, deque())
+        while spent and now - spent[0][0] >= AUTHOR_WINDOW:
+            spent.popleft()
+        if sum(n for _, n in spent) + chars > AUTHOR_CHARS:
+            raise AuthorLimitExceeded(f"한 시간에 {AUTHOR_CHARS}자 초과")
+        spent.append((now, chars))
+
     def _report_failure(self, e: Exception, kind: str, ref: int) -> None:
+        if isinstance(e, AuthorLimitExceeded):
+            log.warning("번역 건너뜀 (%s %s): %s", kind, ref, e)
+            return
         if isinstance(e, QuotaExceeded):
             now = time.monotonic()
             last = self._quota_reported_at
@@ -176,6 +196,7 @@ class StellaBot(discord.Client):
         direction = detect_direction(message.content)
         if direction is None:
             return None
+        self._charge(message.author.id, len(message.content))
         source, target = direction
         masked, spans = mask(message.content)
         translated, line = await asyncio.gather(

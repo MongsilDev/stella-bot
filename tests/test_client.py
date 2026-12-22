@@ -7,7 +7,7 @@ from unittest import mock
 import discord
 import pytest
 
-from bot.client import StellaBot
+from bot.client import AUTHOR_CHARS, AUTHOR_WINDOW, StellaBot
 from bot.mapping import MapRow, MessageMap
 from bot.translator import QuotaExceeded
 
@@ -155,6 +155,32 @@ def _channel_with(msg):
 def _recent_id(minutes=1):
     at = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=minutes)
     return discord.utils.time_snowflake(at)
+
+
+async def test_author_limit_counts_edits_and_expires(bot, caplog):
+    caplog.set_level(logging.WARNING, logger="stella-bot")
+    clock = mock.patch("bot.client.time.monotonic", return_value=1000.0)
+    half = "가" * (AUTHOR_CHARS // 2)
+    with clock as now:
+        msg = _Message(10, half)
+        await bot.on_message(msg)
+        row = await bot.mapping.lookup(10)
+        msg.content = half[:-1] + "나"
+        await bot._update(row, msg)
+        over = _Message(11, "다")
+        await bot.on_message(over)
+        assert over.marks() == ["⚠️"]
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+        other = _Message(12, "라")
+        other.author.id = 43
+        await bot.on_message(other)
+        assert other.marks() == []
+
+        now.return_value += AUTHOR_WINDOW
+        later = _Message(13, "마")
+        await bot.on_message(later)
+        assert later.marks() == []
 
 
 async def test_edit_with_same_content_is_ignored(bot, caplog):
