@@ -16,7 +16,6 @@ CREATE TABLE IF NOT EXISTS message_map (
     trans_ids TEXT NOT NULL DEFAULT '',
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_message_map_trans ON message_map (trans_id);
 """
 
 # 원문과 번역문을 보관하는 기간. 지나면 그 메시지의 수정과 삭제는 번역에 반영되지 않음
@@ -81,9 +80,8 @@ class MessageMap:
         cur = await self._db.execute(
             "SELECT orig_id, trans_id, channel_id, author_id, direction, author_name,"
             " orig_text, trans_text, trans_ids"
-            " FROM message_map WHERE orig_id = ? OR trans_id = ?"
-            " OR ',' || trans_ids || ',' LIKE '%,' || ? || ',%'",
-            (message_id, message_id, message_id),
+            " FROM message_map WHERE orig_id = ? OR ',' || trans_ids || ',' LIKE '%,' || ? || ',%'",
+            (message_id, message_id),
         )
         row = await cur.fetchone()
         if not row:
