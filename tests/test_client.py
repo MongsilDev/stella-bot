@@ -183,6 +183,12 @@ async def test_author_limit_counts_edits_and_expires(bot, caplog):
         assert later.marks() == []
 
 
+async def test_author_limit_counts_escaped_text(bot):
+    msg = _Message(14, "가" + "&" * (AUTHOR_CHARS // 5))
+    await bot.on_message(msg)
+    assert msg.marks() == ["⚠️"]
+
+
 async def test_edit_with_same_content_is_ignored(bot, caplog):
     await bot.mapping.add(MapRow(orig_id=20, trans_id=30, channel_id=7, author_id=42,
                                  direction="KO>JA", orig_text="안녕", trans_ids=[30]))

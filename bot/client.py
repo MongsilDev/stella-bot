@@ -196,9 +196,10 @@ class StellaBot(discord.Client):
         direction = detect_direction(message.content)
         if direction is None:
             return None
-        self._charge(message.author.id, len(message.content))
         source, target = direction
         masked, spans = mask(message.content)
+        # &, <, >는 이스케이프로 최대 5배까지 길어져 실제로 보내는 글자 수로 계산
+        self._charge(message.author.id, len(masked))
         translated, line = await asyncio.gather(
             self.translator.translate(masked, source, target, context=context),
             self._reply_line(message, target),
