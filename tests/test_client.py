@@ -503,6 +503,24 @@ async def test_later_message_waits_for_slow_earlier_one(bot):
     assert bot._webhook.sent == ["T:첫째", "T:둘째", "T:셋째"]
 
 
+async def test_untranslated_message_keeps_order(bot):
+    release = asyncio.Event()
+
+    class _Slow(_Translator):
+        async def translate(self, text, source, target, context=None):
+            if text == "첫째":
+                await release.wait()
+            return f"T:{text}"
+
+    bot.translator = _Slow()
+    tasks = [asyncio.create_task(bot.on_message(_Message(i, t))) for i, t in ((921, "첫째"), (922, "gg"), (923, "셋째"))]
+    await asyncio.sleep(0.05)
+    assert bot._webhook is None or bot._webhook.sent == []
+    release.set()
+    await asyncio.gather(*tasks)
+    assert bot._webhook.sent == ["T:첫째", "T:셋째"]
+
+
 async def test_failed_message_does_not_block_next(bot):
     class _FailFirst(_Translator):
         async def translate(self, text, source, target, context=None):

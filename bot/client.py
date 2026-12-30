@@ -246,7 +246,12 @@ class StellaBot(discord.Client):
         try:
             await self._translate_new(message, refetch, previous)
         finally:
-            done.set()
+            # 게시 없이 끝난 글도 앞 글을 기다려야 뒤의 글이 앞 글을 앞지르지 않음
+            try:
+                if previous:
+                    await previous.wait()
+            finally:
+                done.set()
 
     async def _translate_new(
         self, message: discord.Message, refetch: bool, previous: asyncio.Event | None
