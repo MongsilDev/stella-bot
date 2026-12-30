@@ -216,3 +216,22 @@ async def test_missing_glossary_with_concurrent_requests():
     results = await asyncio.gather(
         client.translate("하나", "KO", "JA"), client.translate("둘", "KO", "JA"))
     assert results == ["ok", "ok"]
+
+
+@pytest.mark.parametrize("retry, expected", [
+    ("ディコさん", "ディコさん"),
+    ("ディコ씨", "Discord씨"),
+    (None, "Discord씨"),
+])
+async def test_retries_without_terms_when_source_letters_remain(retry, expected):
+    texts = []
+
+    def handler(request):
+        texts.append(json.loads(request.content)["text"][0])
+        if "<x>" not in texts[-1] and retry is None:
+            return httpx.Response(456)
+        answer = "<x>Discord</x>씨" if "<x>" in texts[-1] else retry
+        return httpx.Response(200, json={"translations": [{"text": answer}]})
+
+    assert await make_client(handler).translate("디코씨", "KO", "JA") == expected
+    assert texts == ["<x>Discord</x>씨", "디코씨"]

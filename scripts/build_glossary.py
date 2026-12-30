@@ -6,6 +6,8 @@
       config/glossary_ids.json에 id 기록
 
 Free 플랜은 용어집을 1개만 허용하므로 v3의 다중 사전으로 양방향을 담는다.
+Free 플랜의 사전 하나당 한도는 1,000개. 지금 용어 수로는 HTTP 400으로 실패
+용어를 더하거나 고칠 때는 config/bot_terms_*.tsv 사용
 """
 import json
 import os

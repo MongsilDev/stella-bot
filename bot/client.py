@@ -23,7 +23,7 @@ WARNING = "⚠️"
 CATCH_UP = datetime.timedelta(minutes=10)
 # 번역이 없던 글을 수정했을 때 새로 번역하는 기한. 번역이 대화 맨 아래에 올라가 오래된 글은 제외
 RETRY_LIMIT = datetime.timedelta(hours=1)
-# 유료 키라 글 하나를 계속 수정해도 매번 요금 발생. 한 사람이 한 시간에 번역할 수 있는 글자 수
+# 글을 수정할 때마다 DeepL 월 한도에서 차감. 한 사람이 한 시간에 번역할 수 있는 글자 수
 AUTHOR_WINDOW = 3600
 AUTHOR_CHARS = 10_000
 

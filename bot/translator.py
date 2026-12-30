@@ -3,6 +3,8 @@ import logging
 
 import httpx
 
+from bot.terms import left_untranslated, mark_terms, unmark_terms
+
 log = logging.getLogger("stella-bot")
 
 
@@ -43,10 +45,13 @@ class DeepLClient:
             log.warning("DeepL 워밍업 실패: %s: %s", type(e).__name__, e)
 
     async def translate(
-        self, text: str, source: str, target: str, context: str | None = None
+        self, text: str, source: str, target: str, context: str | None = None, *, terms: bool = True
     ) -> str:
+        marked, use_glossary = mark_terms(text, source, bool(self._glossary_id))
+        if not terms:
+            marked = text
         body = {
-            "text": [text],
+            "text": [marked],
             "source_lang": source,
             "target_lang": target,
             "tag_handling": "xml",
@@ -55,7 +60,7 @@ class DeepLClient:
         }
         if context:
             body["context"] = context
-        if self._glossary_id:
+        if use_glossary:
             body["glossary_id"] = self._glossary_id
         last_error: Exception | None = None
         for attempt in range(self.MAX_ATTEMPTS):
@@ -79,10 +84,17 @@ class DeepLClient:
                 if self._glossary_id:
                     log.error("DeepL 용어집 %s이 없어 용어집 없이 번역", self._glossary_id)
                 self._glossary_id = None
-                return await self.translate(text, source, target, context)
+                return await self.translate(text, source, target, context, terms=terms)
             if resp.status_code >= 400:
                 raise TranslationError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-            return resp.json()["translations"][0]["text"]
+            result = unmark_terms(resp.json()["translations"][0]["text"])
+            if marked != text and left_untranslated(result, source):
+                try:
+                    plain = await self.translate(text, source, target, context, terms=False)
+                except (QuotaExceeded, TranslationError):
+                    return result
+                return result if left_untranslated(plain, source) else plain
+            return result
         raise TranslationError(f"재시도 소진: {last_error}") from last_error
 
     async def close(self):
