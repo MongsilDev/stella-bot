@@ -235,3 +235,33 @@ async def test_retries_without_terms_when_source_letters_remain(retry, expected)
 
     assert await make_client(handler).translate("디코씨", "KO", "JA") == expected
     assert texts == ["<x>Discord</x>씨", "디코씨"]
+
+
+@pytest.mark.parametrize("headers, expected", [({"Retry-After": "7"}, [7.0] * 5), ({}, [1.0, 2.0, 4.0, 8.0, 16.0])])
+async def test_rate_limit_keeps_retrying(monkeypatch, headers, expected):
+    delays = []
+
+    async def fake_sleep(seconds):
+        delays.append(seconds)
+
+    def handler(request):
+        if len(delays) < 5:
+            return httpx.Response(429, headers=headers)
+        return httpx.Response(200, json={"translations": [{"text": "ok"}]})
+
+    monkeypatch.setattr("bot.translator.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("bot.translator.random.uniform", lambda low, high: low)
+    assert await make_client(handler).translate("안녕", "KO", "JA") == "ok"
+    assert delays == expected
+
+
+async def test_rate_limit_gives_up_after_wait_limit(monkeypatch):
+    delays = []
+
+    async def fake_sleep(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr("bot.translator.asyncio.sleep", fake_sleep)
+    with pytest.raises(TranslationError):
+        await make_client(lambda request: httpx.Response(429)).translate("안녕", "KO", "JA")
+    assert 200 < sum(delays) <= DeepLClient.RATE_LIMIT_WAIT

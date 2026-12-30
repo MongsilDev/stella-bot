@@ -478,3 +478,38 @@ async def test_text_removed_after_failed_edit_deletes_translation(bot, before):
     bot.get_channel = lambda cid: _channel_with(_Message(93, ""))
     await bot.on_raw_message_edit(_edit_payload(93, "", before=before))
     assert bot._webhook.deleted == [94] and await bot.mapping.lookup(93) is None
+
+
+async def test_later_message_waits_for_slow_earlier_one(bot):
+    release = asyncio.Event()
+    translated = []
+
+    class _Slow(_Translator):
+        async def translate(self, text, source, target, context=None):
+            if text == "첫째":
+                await release.wait()
+            translated.append(text)
+            return f"T:{text}"
+
+    bot.translator = _Slow()
+    tasks = [asyncio.create_task(bot.on_message(_Message(i, t))) for i, t in ((901, "첫째"), (902, "둘째"), (903, "셋째"))]
+    while len(translated) < 2:
+        await asyncio.sleep(0)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert bot._webhook is None or bot._webhook.sent == []
+    release.set()
+    await asyncio.gather(*tasks)
+    assert bot._webhook.sent == ["T:첫째", "T:둘째", "T:셋째"]
+
+
+async def test_failed_message_does_not_block_next(bot):
+    class _FailFirst(_Translator):
+        async def translate(self, text, source, target, context=None):
+            if text == "첫째":
+                raise QuotaExceeded("x")
+            return f"T:{text}"
+
+    bot.translator = _FailFirst()
+    await asyncio.gather(bot.on_message(_Message(911, "첫째")), bot.on_message(_Message(912, "둘째")))
+    assert bot._webhook.sent == ["T:둘째"]

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import random
 
 import httpx
 
@@ -19,6 +20,9 @@ class TranslationError(Exception):
 class DeepLClient:
     MAX_ATTEMPTS = 3
     RETRY_BASE_DELAY = 1.0
+    RATE_LIMIT_MAX_DELAY = 30.0
+    # 요청이 몰려 받은 429를 기다리는 최대 시간(초)
+    RATE_LIMIT_WAIT = 300.0
 
     def __init__(
         self,
@@ -63,8 +67,10 @@ class DeepLClient:
         if use_glossary:
             body["glossary_id"] = self._glossary_id
         last_error: Exception | None = None
-        for attempt in range(self.MAX_ATTEMPTS):
-            if attempt:
+        attempt = limited = 0
+        waited = 0.0
+        while attempt < self.MAX_ATTEMPTS:
+            if attempt and not limited:
                 await asyncio.sleep(self.RETRY_BASE_DELAY * 2 ** (attempt - 1))
             try:
                 resp = await self._client.post(
@@ -72,13 +78,27 @@ class DeepLClient:
                 )
             except httpx.HTTPError as e:
                 last_error = e
-                log.debug("DeepL 재시도 %d/%d: %s: %s", attempt + 1, self.MAX_ATTEMPTS, type(e).__name__, e)
+                attempt += 1
+                limited = 0
+                log.debug("DeepL 재시도 %d/%d: %s: %s", attempt, self.MAX_ATTEMPTS, type(e).__name__, e)
                 continue
             if resp.status_code == 456:
                 raise QuotaExceeded("DeepL 월 한도 초과")
-            if resp.status_code == 429 or resp.status_code >= 500:
+            if resp.status_code == 429:
+                last_error = TranslationError("HTTP 429")
+                delay = self._rate_limit_delay(resp, limited)
+                limited += 1
+                waited += delay
+                if waited > self.RATE_LIMIT_WAIT:
+                    break
+                log.warning("DeepL 요청 제한(429), %.1f초 뒤 재시도", delay)
+                await asyncio.sleep(delay)
+                continue
+            if resp.status_code >= 500:
                 last_error = TranslationError(f"HTTP {resp.status_code}")
-                log.debug("DeepL 재시도 %d/%d: HTTP %d", attempt + 1, self.MAX_ATTEMPTS, resp.status_code)
+                attempt += 1
+                limited = 0
+                log.debug("DeepL 재시도 %d/%d: HTTP %d", attempt, self.MAX_ATTEMPTS, resp.status_code)
                 continue
             if resp.status_code == 404 and "glossary_id" in body and "lossary" in resp.text:
                 if self._glossary_id:
@@ -96,6 +116,14 @@ class DeepLClient:
                 return result if left_untranslated(plain, source) else plain
             return result
         raise TranslationError(f"재시도 소진: {last_error}") from last_error
+
+    def _rate_limit_delay(self, resp: httpx.Response, limited: int) -> float:
+        try:
+            return max(float(resp.headers["Retry-After"]), self.RETRY_BASE_DELAY)
+        except (KeyError, ValueError):
+            # 동시에 기다리던 요청이 한꺼번에 다시 몰리지 않도록 간격을 흩뜨림
+            delay = min(self.RETRY_BASE_DELAY * 2 ** limited, self.RATE_LIMIT_MAX_DELAY)
+            return delay * random.uniform(1, 1.25)
 
     async def close(self):
         await self._client.aclose()

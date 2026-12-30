@@ -54,6 +54,8 @@ class StellaBot(discord.Client):
         self._webhook_lock = asyncio.Lock()
         self._locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._recent: deque[str] = deque(maxlen=5)
+        # 마지막으로 받은 글의 처리가 끝나면 켜지는 이벤트. 번역문을 원문 순서대로 게시하는 용도
+        self._last_done: asyncio.Event | None = None
         self._quota_reported_at: float | None = None
         self._spent: dict[int, deque[tuple[float, int]]] = {}
 
@@ -239,6 +241,16 @@ class StellaBot(discord.Client):
             await self._handle_new(message)
 
     async def _handle_new(self, message: discord.Message, refetch: bool = False):
+        previous, done = self._last_done, asyncio.Event()
+        self._last_done = done
+        try:
+            await self._translate_new(message, refetch, previous)
+        finally:
+            done.set()
+
+    async def _translate_new(
+        self, message: discord.Message, refetch: bool, previous: asyncio.Event | None
+    ):
         async with self._lock(message.id):
             try:
                 if await self.mapping.lookup(message.id):
@@ -253,12 +265,14 @@ class StellaBot(discord.Client):
                 self._recent.append(
                     strip_discord_tokens(f"{message.author.display_name}: {message.content}")
                 )
-                await self._post(message, context)
+                await self._post(message, context, previous)
             except Exception as e:
                 self._report_failure(e, "메시지", message.id)
                 await self._warn(message)
 
-    async def _post(self, message: discord.Message, context: str | None):
+    async def _post(
+        self, message: discord.Message, context: str | None, previous: asyncio.Event | None = None
+    ):
         started = time.monotonic()
         # 번역 중에 원문이 수정되면 discord.py가 이 객체의 content를 바꿈
         content = message.content
@@ -267,6 +281,8 @@ class StellaBot(discord.Client):
             return
         translated, direction = result
         author = await self._member(message)
+        if previous:
+            await previous.wait()
         ids = await self._send_parts(author, split_text(translated))
         log.info("번역 게시 %dms", (time.monotonic() - started) * 1000)
         try:
